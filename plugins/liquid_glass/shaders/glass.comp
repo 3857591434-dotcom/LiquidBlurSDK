@@ -1,0 +1,124 @@
+#version 450
+
+// Liquid Glass On Vulcan — glass compositor.
+// Ported from the GLES "GL 液态玻璃" fragment shader (sdRoundedRect / gradSd /
+// circleMap refraction path) to a Vulkan 1.1 compute shader. Coordinates are
+// top-left pixel coordinates; no Y flip is needed in Vulkan.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uTex;
+layout(set = 0, binding = 1, rgba8) uniform image2D uOut;
+
+layout(push_constant) uniform PC {
+    vec4 panel;       // x, y, width, height (output pixels, top-left)
+    vec4 p0;          // cornerRadius, refractionHeight, refractionAmount, depth
+    vec4 p1;          // dispersion, lod, tint, edgeHighlight
+    vec4 p2;          // shadowRadius, shadowStrength, 0, 0
+    vec4 outputSize;  // width, height, 0, 0
+    vec4 inputSize;   // width, height, 0, 0
+} pc;
+
+float sdRoundedRect(vec2 coord, vec2 halfSize, float radius) {
+    vec2 c = abs(coord) - (halfSize - vec2(radius));
+    float outside = length(max(c, 0.0)) - radius;
+    float inside = min(max(c.x, c.y), 0.0);
+    return outside + inside;
+}
+
+vec2 gradSd(vec2 coord, vec2 halfSize, float radius) {
+    vec2 c = abs(coord) - (halfSize - vec2(radius));
+    if (c.x >= 0.0 || c.y >= 0.0) {
+        return sign(coord) * normalize(max(c, vec2(0.0)));
+    }
+    float gx = step(c.y, c.x);
+    return sign(coord) * vec2(gx, 1.0 - gx);
+}
+
+float circleMap(float x) {
+    return 1.0 - sqrt(max(0.0, 1.0 - x * x));
+}
+
+vec4 sampleContent(vec2 px) {
+    vec2 uv = px / max(pc.inputSize.xy, vec2(1.0));
+    return textureLod(uTex, uv, pc.p1.y);
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= int(pc.outputSize.x) || pixel.y >= int(pc.outputSize.y)) {
+        return;
+    }
+
+    // Pixel centre, matching gl_FragCoord in the original GLES shader.
+    vec2 screen = vec2(pixel) + vec2(0.5);
+    vec2 origin = pc.panel.xy;
+    vec2 panelSize = max(pc.panel.zw, vec2(0.0));
+    vec2 local = screen - origin;
+    vec4 background = sampleContent(screen);
+
+    if (panelSize.x <= 0.0 || panelSize.y <= 0.0) {
+        imageStore(uOut, pixel, vec4(background.rgb, 1.0));
+        return;
+    }
+
+    vec2 halfSize = panelSize * 0.5;
+    float radius = min(pc.p0.x, min(halfSize.x, halfSize.y));
+    vec2 centered = local - halfSize;
+    float sd = sdRoundedRect(centered, halfSize, radius);
+
+    // Optional soft drop shadow outside the panel.
+    float shadow = 0.0;
+    if (sd > 0.0 && pc.p2.x > 0.0) {
+        shadow = (1.0 - smoothstep(0.0, max(pc.p2.x, 1.0), sd)) * pc.p2.y;
+    }
+
+    if (local.x < -0.5 || local.y < -0.5 ||
+        local.x > panelSize.x + 0.5 || local.y > panelSize.y + 0.5) {
+        imageStore(uOut, pixel, vec4(background.rgb * (1.0 - shadow), 1.0));
+        return;
+    }
+
+    float alpha = 1.0 - smoothstep(-1.0, 1.0, sd);
+    if (alpha <= 0.0) {
+        imageStore(uOut, pixel, vec4(background.rgb * (1.0 - shadow), 1.0));
+        return;
+    }
+
+    vec4 color;
+    if (-sd >= pc.p0.y) {
+        color = background;
+    } else {
+        float d = circleMap(1.0 + min(sd, 0.0) / max(pc.p0.y, 1.0)) * pc.p0.z;
+        float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
+        vec2 grad = normalize(gradSd(centered, halfSize, gradRadius) +
+                              pc.p0.w * normalize(centered + vec2(1e-4)));
+        vec2 rc = screen + d * grad;
+
+        if (pc.p1.x > 0.5) {
+            float disp = pc.p1.x * ((centered.x * centered.y) /
+                                    max(halfSize.x * halfSize.y, 1.0));
+            vec2 dd = d * grad * disp;
+            vec4 acc = vec4(0.0);
+            acc += sampleContent(rc + dd) * vec4(1.0 / 3.5, 0.0, 0.0, 1.0 / 7.0);
+            acc += sampleContent(rc + dd * 0.6667) * vec4(1.0 / 3.5, 1.0 / 7.0, 0.0, 1.0 / 7.0);
+            acc += sampleContent(rc + dd * 0.3333) * vec4(1.0 / 3.5, 1.0 / 3.5, 0.0, 1.0 / 7.0);
+            acc += sampleContent(rc) * vec4(0.0, 1.0 / 3.5, 0.0, 1.0 / 7.0);
+            acc += sampleContent(rc - dd * 0.3333) * vec4(0.0, 1.0 / 3.5, 1.0 / 3.0, 1.0 / 7.0);
+            acc += sampleContent(rc - dd * 0.6667) * vec4(0.0, 0.0, 1.0 / 3.0, 1.0 / 7.0);
+            acc += sampleContent(rc - dd) * vec4(1.0 / 7.0, 0.0, 1.0 / 3.0, 1.0 / 7.0);
+            color = acc;
+        } else {
+            color = sampleContent(rc);
+        }
+    }
+
+    color.rgb = mix(color.rgb, vec3(1.0), pc.p1.z);
+    // Broad inner glow plus a crisp rim line.
+    float rim = 1.0 - smoothstep(0.0, 1.5, abs(sd));
+    color.rgb += pc.p1.w * (0.4 * smoothstep(-1.2, 0.0, sd) + 0.6 * rim);
+
+    // Composite over the background instead of discarding outside the panel.
+    vec3 rgb = mix(background.rgb * (1.0 - shadow), color.rgb, alpha);
+    imageStore(uOut, pixel, vec4(rgb, 1.0));
+}

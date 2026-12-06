@@ -1,0 +1,76 @@
+#version 450
+// Vulkan 1.1 compute. Samples are explicit-LOD: implicit derivatives do not exist
+// in compute shaders.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(set = 0, binding = 0) uniform sampler2D uSource;
+layout(set = 0, binding = 1, rgba8) writeonly uniform image2D uDestination;
+layout(set = 0, binding = 2) uniform sampler2D uOverlay;
+
+layout(push_constant) uniform Params {
+    // Normalized rect, origin at the TOP-LEFT (Vulkan texture coordinates).
+    vec4 rect;
+    float opacity;
+    int hasOverlay;
+} pc;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(uDestination);
+    if (p.x >= size.x || p.y >= size.y) return;
+    vec2 uv = (vec2(p) + vec2(0.5)) / vec2(size);
+    // hasOverlay == 2 is the SDK's internal "smooth upsample" mode. A plain
+    // bilinear magnification of a low-resolution mip shows diamond-shaped
+    // facets on smooth gradients (the "micro mosaic" people notice). This is
+    // Catmull-Rom evaluated with four bilinear taps (each tap reads 2x2 texels),
+    // so it is as cheap as bilinear while removing the C0 facet grid.
+    if (pc.hasOverlay == 2 && size.x >= textureSize(uSource, 0).x &&
+        size.y >= textureSize(uSource, 0).y) {
+        vec2 srcSize = vec2(textureSize(uSource, 0));
+        vec2 coord = uv * srcSize - vec2(0.5);
+        vec2 base = floor(coord);
+        vec2 f = coord - base;
+        float wx[4];
+        float wy[4];
+        wx[0] = -0.5 * f.x * f.x * f.x + f.x * f.x - 0.5 * f.x;
+        wx[1] = 1.5 * f.x * f.x * f.x - 2.5 * f.x * f.x + 1.0;
+        wx[2] = -1.5 * f.x * f.x * f.x + 2.0 * f.x * f.x + 0.5 * f.x;
+        wx[3] = 0.5 * f.x * f.x * f.x - 0.5 * f.x * f.x;
+        wy[0] = -0.5 * f.y * f.y * f.y + f.y * f.y - 0.5 * f.y;
+        wy[1] = 1.5 * f.y * f.y * f.y - 2.5 * f.y * f.y + 1.0;
+        wy[2] = -1.5 * f.y * f.y * f.y + 2.0 * f.y * f.y + 0.5 * f.y;
+        wy[3] = 0.5 * f.y * f.y * f.y - 0.5 * f.y * f.y;
+
+        float sx0 = wx[0] + wx[1];
+        float sx1 = wx[2] + wx[3];
+        float sy0 = wy[0] + wy[1];
+        float sy1 = wy[2] + wy[3];
+        float tx0 = sx0 > 0.00001 ? wx[1] / sx0 : 0.5;
+        float tx1 = sx1 > 0.00001 ? wx[3] / sx1 : 0.5;
+        float ty0 = sy0 > 0.00001 ? wy[1] / sy0 : 0.5;
+        float ty1 = sy1 > 0.00001 ? wy[3] / sy1 : 0.5;
+        float qx[2] = float[2](base.x - 1.0 + tx0, base.x + 1.0 + tx1);
+        float qy[2] = float[2](base.y - 1.0 + ty0, base.y + 1.0 + ty1);
+        float weights[4] = float[4](sx0 * sy0, sx1 * sy0, sx0 * sy1, sx1 * sy1);
+        vec4 accum = vec4(0.0);
+        for (int iy = 0; iy < 2; ++iy) {
+            for (int ix = 0; ix < 2; ++ix) {
+                vec2 samplePos = (vec2(qx[ix], qy[iy]) + vec2(0.5)) / srcSize;
+                accum += textureLod(uSource, samplePos, 0.0) * weights[iy * 2 + ix];
+            }
+        }
+        imageStore(uDestination, p, clamp(accum, vec4(0.0), vec4(1.0)));
+        return;
+    }
+
+    vec4 base = textureLod(uSource, uv, 0.0);
+    if (pc.hasOverlay != 0) {
+        vec2 local = (uv - pc.rect.xy) / pc.rect.zw;
+        if (all(greaterThanEqual(local, vec2(0.0))) && all(lessThanEqual(local, vec2(1.0)))) {
+            vec4 over = textureLod(uOverlay, local, 0.0);
+            float a = clamp(over.a * pc.opacity, 0.0, 1.0);
+            base.rgb = mix(base.rgb, over.rgb, a);
+            base.a = a + base.a * (1.0 - a);
+        }
+    }
+    imageStore(uDestination, p, base);
+}
