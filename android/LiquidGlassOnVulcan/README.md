@@ -2,6 +2,7 @@
 
 Vulkan 1.1 demo app for the `liquidglass` plugin. Package:
 `com.doubao.liquidglassvulkan`, label: **Liquid Glass On Vulcan**, version 1.0.2 (versionCode 3).
+A sideloadable build is committed at [`app-release.apk`](app-release.apk).
 
 ## 1.0.2 demo visibility
 
@@ -22,8 +23,8 @@ Vulkan 1.1 demo app for the `liquidglass` plugin. Package:
 - The glass panel is composited by `liquidglass::GlassSDK` in a compute pass.
 - A fullscreen graphics pass presents the glass output to the swapchain.
 - A small Java overlay provides six live sliders (blur radius, corner radius,
-  refraction rim height, refraction amount, dispersion, shadow) and three
-  presets (清透 / 柔雾 / 强折射).
+  refraction rim height, refraction amount, dispersion, shadow) and four
+  presets (清透 / 柔雾 / 强折射 / 折射测试).
 
 ## Requirements
 
@@ -47,10 +48,15 @@ The build statically links `libliquidblur.a` and `libliquidglass.a` into
 (`app/build/outputs/apk/release/app-release.apk`), suitable for sideloading but
 not for store distribution.
 
+The demo falls back to a procedural gradient background when
+`app/src/main/assets/wallpaper.ppm` is absent. To use the reference wallpaper,
+run `python3 demo/make_assets.py` at the repository root and copy
+`demo/assets/wallpaper.ppm` into `app/src/main/assets/`. (The committed $\n$assets/wallpaper.ppm$\n$ already does this.)
+
 ## Install
 
 ```bash
-adb install -r app/build/outputs/apk/release/app-release.apk
+adb install -r app-release.apk
 ```
 
 If the app opens to a black surface, wait for the first frame; if it stays black,
