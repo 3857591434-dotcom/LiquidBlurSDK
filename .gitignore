@@ -1,0 +1,23 @@
+# Build output
+build/
+build-*/
+out/
+demo/out/
+.cxx/
+.externalNativeBuild/
+
+# Android / Gradle
+.gradle/
+local.properties
+*.iml
+.idea/
+
+# Python
+__pycache__/
+*.pyc
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Note: prebuilt/*.so, demo/assets/ and app-release.apk are intentionally tracked.
