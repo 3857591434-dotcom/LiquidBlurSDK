@@ -1,51 +1,73 @@
-# LiquidBlurSDK 0.3.0 — Vulkan-only + Liquid Glass On Vulcan
+# LiquidBlurSDK
 
-Real-time mip-pyramid Gaussian blur for app-owned Vulkan 1.1 renderers. It takes a live texture every frame, builds an SDK-owned mip pyramid with compute shaders, picks one pyramid level based on the requested radius, runs a normalized separable Gaussian at that level, and reconstructs the output with 4-tap Catmull-Rom. No CPU readback, no `glFinish`, no `vkQueueWaitIdle`.
+**Compute-only Vulkan 1.1 blur and liquid-glass compositing for renderers you already own.**
 
-This release is **Vulkan-only**. The OpenGL ES backend, GLES entry points, GLES shaders and the `LIQUIDBLUR_HAS_VULKAN` switch are gone. The library requires **Vulkan 1.1 or newer** and refuses devices below 1.1.
+![Vulkan](https://img.shields.io/badge/Vulkan-1.1%2B-A41E22?logo=vulkan&logoColor=white)
+![C++](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)
+![Platform](https://img.shields.io/badge/Android%2010%2B%20%7C%20Linux-informational)
+![Version](https://img.shields.io/badge/version-0.3.0-lightgrey)
+![License](https://img.shields.io/badge/license-MIT-green)
 
-## What changed in 0.3.0
+LiquidBlurSDK is a small C++17 library for applications that already own a
+Vulkan device. It never creates an instance or device, never submits work, never
+waits on a queue and never reads pixels back — it records its passes into **your**
+command buffer and hands you an image view.
 
-- Added the optional **Liquid Glass On Vulcan** plugin (`plugins/liquid_glass`, `libliquidglass`). It ports the GLES `GL 液态玻璃` APK composition shader to a Vulkan 1.1 compute pass: rounded-rect refraction, chromatic dispersion, rim highlight and drop shadow over the BlurSDK output.
-- Added the `Liquid Glass On Vulcan` Android demo (`android/LiquidGlassOnVulcan`) with a Vulkan surface/swapchain, BlurSDK + GlassSDK passes, a fullscreen presentation pass and six live controls.
-- `LIQUIDBLUR_BUILD_LIQUID_GLASS` (default ON) builds the plugin; the host demo gets `--glass` and panel flags.
-- Version bumped to `0.3.0`.
+<p align="center"><img src="demo/preview_glass_vk.png" width="760" alt="Liquid glass panel composited over a Vulkan-blurred backdrop"></p>
 
-## What changed from 0.2.1
+| Module | Library | Responsibility |
+| --- | --- | --- |
+| **LiquidBlur** | `libliquidblur` | Mip-pyramid Gaussian blur with Catmull-Rom reconstruction |
+| **Liquid Glass On Vulcan** | `libliquidglass` | Rounded glass panel: refraction, dispersion, rim light, shadow |
 
-- Replaced the final bilinear magnification with a 4-tap Catmull-Rom reconstruction (`copy.comp`, internal `hasOverlay == 2`). Bilinear upscaling of a low-resolution level leaves a diamond-shaped facet grid on smooth gradients; the 4-tap form removes it with four bilinear fetches, not a full-resolution pass.
-- This is reconstruction only: the Gaussian level selection and sigma are unchanged.
-- Version bumped to `0.2.2`.
+The second module is optional and has no link-time dependency on the first one.
 
-## What changed from 0.2.0
+## Highlights
 
-- Replaced the single-tap, multi-LOD "Gaussian fusion" with a real separable Gaussian at a chosen pyramid level. The old shader sampled one texel per level, so large radii looked like a low-resolution mip upscale (blocky edges and text ghosting); adding levels did not help.
-- `vk_blur.comp` is gone; `gaussian.comp` does a horizontal and vertical 17-tap pass at level resolution, then `copy.comp` reconstructs with 4-tap Catmull-Rom. The result tracks a full-resolution Gaussian closely.
-- `maxMipLevels` now defaults to `0` (full chain), and `mipBlendSigma` defaults to `1.0` (sigma = `blurRadiusPx / 2^level`).
-- Version bumped to `0.2.1`.
+- **Vulkan 1.1+, compute-only.** No OpenGL ES backend, no `vkQueueWaitIdle`, no
+  CPU readback, no `glFinish`.
+- **The app stays in charge.** The SDK borrows `VkPhysicalDevice`, `VkDevice`
+  and a compute queue; it owns only its own images, pipelines and descriptor
+  sets.
+- **Stable ABI.** Every public struct has fixed-size storage and opaque Vulkan
+  handles — no `std::string` or STL containers cross the shared-library boundary.
+- **Cheap radius changes.** Changing the radius inside the same mip level only
+  rewrites push constants; no pipeline or image rebuild.
+- **Android-ready.** 16 KB page aligned, links only against `libvulkan.so`,
+  `libm.so`, `libdl.so` and `libc.so`.
 
-## What changed from 0.1.0
+## How it works
 
-- Removed `GlesBackend`, `GlesTexture`, `GlesOverlay`, `setInputTexture`, `setOverlay`, `process` and `outputTexture`.
-- Public API is now `BlurSDK::queryDeviceSupport`, `initialize(config, VulkanContext)`, `record(commandBuffer, VulkanInput, frameSlot)`, `output()`, `setBlur`, `reset`.
-- `queryDeviceSupport` enforces the Vulkan 1.1 API version plus the format/limit/queue-family requirements before you create a `VkDevice`.
-- SPIR-V is compiled with `glslc --target-env=vulkan1.1` (SPIR-V 1.3).
-- Fixed a real shader bug: compute shaders used implicit-LOD `texture()`; compute has no implicit derivatives, so all taps now use explicit `textureLod()`.
-- Fixed `cmake/bin2header.py` emitting only one closing brace, which nested the SDK in `liquidblur::liquidblur::liquidblur`.
-- Overlay rects are documented as **top-left** origin, matching Vulkan texture coordinates (the old comment said bottom-left).
-- The output image now includes `VK_IMAGE_USAGE_TRANSFER_SRC_BIT`, so apps can copy it for readback or screenshots. It stays in `GENERAL`.
+```
+input image ─► copy.comp ─► downsample.comp ×N ─► gaussian.comp (H then V) ─► copy.comp ─► output
+                              mip pyramid            selected level       4-tap Catmull-Rom
+```
+
+For `blurRadiusPx = R` the SDK selects level `L = max(0, floor(log2(R)) - 1)`,
+runs a 17-tap separable Gaussian (at most 8 taps per direction) at that level
+with sigma `R / 2^L * mipBlendSigma`, then reconstructs the full-resolution result
+with four bilinear fetches (4-tap Catmull-Rom). The full pyramid is rebuilt every
+frame; only the selected level and its two temporaries are blurred.
+
+The glass pass takes the blurred image and composites one rounded panel:
+rounded-rect refraction, optional 7-tap chromatic dispersion, white tint, rim
+highlight and a soft drop shadow.
 
 ## Requirements
 
-- Vulkan 1.1+ physical device (`VkPhysicalDeviceProperties::apiVersion >= VK_API_VERSION_1_1`).
-- Create `VkInstance` and `VkDevice` with `VkApplicationInfo::apiVersion >= VK_API_VERSION_1_1`. The SDK checks the physical device, but it cannot inspect the apiVersion that a `VkDevice` was created with.
-- One compute queue family with `VK_QUEUE_COMPUTE_BIT`; pass its index in `VulkanContext`.
-- `VK_FORMAT_R8G8B8A8_UNORM` with storage + sampled + linear-filter + transfer-source support (mandatory for this format on conformant Vulkan 1.1 devices).
-- `glslc` at build time (Vulkan SDK, or the NDK's `shader-tools`).
-- CMake 3.22+, C++17, Python 3 (for the SPIR-V-to-header step).
-- Android: API 29 (Android 10) or newer is the practical floor for Vulkan 1.1 devices.
+- Vulkan 1.1 or newer physical device. `VkInstance`/`VkDevice` must be created
+  with `VkApplicationInfo::apiVersion >= VK_API_VERSION_1_1`.
+- One queue family with `VK_QUEUE_COMPUTE_BIT`; create command buffers from it.
+- `VK_FORMAT_R8G8B8A8_UNORM` with storage, sampled, linear-filter and
+  transfer-source support (mandatory for this format on conformant Vulkan 1.1
+  devices).
+- `glslc` at build time (Vulkan SDK, or the NDK `shader-tools`).
+- CMake 3.22+, C++17, Python 3 (SPIR-V → header step).
+- Android: API 29 (Android 10) or newer, arm64-v8a.
 
-## Build — desktop / host
+## Build
+
+### Linux / desktop
 
 ```bash
 cmake -S . -B build-linux \
@@ -54,9 +76,10 @@ cmake -S . -B build-linux \
 cmake --build build-linux -j
 ```
 
-On a machine with the Vulkan SDK installed, omit `-DLIQUIDBLUR_GLSLC` and CMake will find `glslc` in `$VULKAN_SDK/bin`.
+With the Vulkan SDK installed, omit `-DLIQUIDBLUR_GLSLC` and CMake finds `glslc`
+in `$VULKAN_SDK/bin`.
 
-## Build — Android NDK
+### Android (arm64-v8a, NDK)
 
 ```bash
 export ANDROID_NDK_HOME=/path/to/ndk/26.3.11579264
@@ -71,168 +94,189 @@ cmake -S . -B build-android \
 cmake --build build-android --config Release -j
 ```
 
-Output: `build-android/libliquidblur.so`, depending only on `libvulkan.so` (plus libc/libm/libdl). The library is linked with 16 KB page alignment for Android 15+ devices.
+Outputs: `build-android/libliquidblur.so` and, with
+`LIQUIDBLUR_BUILD_LIQUID_GLASS=ON` (default), `libliquidglass.so`.
 
-To use the prebuilt library in an Android app, copy `prebuilt/arm64-v8a/libliquidblur.so` to `app/src/main/jniLibs/arm64-v8a/`, put `include/` on the include path, and link `liquidblur` plus `vulkan`. The public data structs contain only fixed-size storage and opaque Vulkan handles; no `std::string` is passed across the ABI.
+### Android demo app
+
+`android/LiquidGlassOnVulcan` is a complete Gradle project (AGP 8.5.2,
+compileSdk 35, minSdk 29, versionCode 3 / 1.0.2) that statically links both
+libraries into `libliquidglassapp.so`. A sideloadable build is included at
+[`android/LiquidGlassOnVulcan/app-release.apk`](android/LiquidGlassOnVulcan/app-release.apk)
+(debug-key signed, arm64-v8a, package `com.doubao.liquidglassvulkan`).
+
+## Prebuilt binaries
+
+The `prebuilt/` directory ships convenience artifacts from the 0.3.0 build:
+
+| Path | Description |
+| --- | --- |
+| `prebuilt/arm64-v8a/libliquidblur.so` | Android arm64-v8a, NDK r26.3, API 29, stripped, 16 KB aligned |
+| `prebuilt/arm64-v8a/libliquidglass.so` | Android arm64-v8a glass plugin |
+| `prebuilt/linux-x86_64/*.so` | Linux x86-64 shared libraries |
+| `prebuilt/linux-x86_64/liquidblur_demo` | Headless Linux demo binary |
+
+Copy `prebuilt/arm64-v8a/*.so` into `jniLibs/arm64-v8a/` and put `include/` on
+the include path, or build from source as above. See
+[`prebuilt/README.md`](prebuilt/README.md) for dependency and ABI details.
+
+## Integrate
+
+```cpp
+#include <liquidblur/BlurSDK.h>
+
+liquidblur::BlurSDK blur;
+
+liquidblur::Config cfg;
+cfg.maxMipLevels  = 0;      // 0 = full chain
+cfg.blurRadiusPx  = 24.0f;
+cfg.mipBlendSigma = 1.0f;   // sigma = radius / 2^level
+cfg.preserveAlpha = true;
+
+liquidblur::VulkanContext ctx{physicalDevice, device, computeQueue, computeFamily};
+if (blur.initialize(cfg, ctx) != liquidblur::Status::Ok) {
+    // blur.lastError()
+}
+
+// Every frame, on a command buffer from the compute family:
+liquidblur::VulkanInput in{};
+in.imageView = liveView;
+in.layout    = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+in.width     = width;
+in.height    = height;
+blur.record(cmd, in, frameSlot);          // frameSlot 0..2
+
+liquidblur::VulkanOutput out = blur.output();  // RGBA8, GENERAL
+```
+
+Glass compositing on top:
+
+```cpp
+#include <liquidglass/GlassSDK.h>
+
+liquidglass::GlassSDK glass;
+liquidglass::Config gcfg{width, height};
+glass.initialize(gcfg, {physicalDevice, device, computeQueue, computeFamily});
+
+liquidglass::Panel panel;
+panel.x = 380; panel.y = 260; panel.width = 840; panel.height = 480;
+panel.cornerRadius = 48;
+panel.refractionHeight = 72;
+panel.refractionAmount = 40;
+panel.dispersion = 0.8f;
+panel.shadowRadius = 28;
+
+glass.record(cmd, {out.imageView, out.layout, width, height}, panel, frameSlot);
+liquidglass::VulkanOutput gout = glass.output();
+```
+
+Place the panel **inside** the screen. A panel that fills the whole surface has
+no visible rim, so refraction has no area to sample and will not appear.
+
+## API
+
+### `liquidblur::BlurSDK`
+
+| Member | Description |
+| --- | --- |
+| `static DeviceSupport queryDeviceSupport(VkPhysicalDevice)` | Checks API version, format features, push-constant size, workgroup limits and compute queue availability. Call before creating `VkDevice`. |
+| `Status initialize(const Config&, const VulkanContext&)` | Creates pipelines, sampler, images and descriptor sets. |
+| `Status record(VkCommandBuffer, const VulkanInput&, uint32_t frameSlot = 0)` | Records the blur. No submit, no wait, no readback. |
+| `Status setBlur(float radiusPx, float blendSigma)` | Updates radius/sigma without rebuilding pipelines. |
+| `VulkanOutput output() const` | Current output image (RGBA8, `GENERAL`). |
+| `void reset()` | Destroys all GPU objects; the device must be idle with respect to the SDK. |
+| `const char* lastError() const` | Human-readable error from the last failing call. |
+| `uint32_t mipLevelCount() const` | Number of levels in the current pyramid. |
+
+### `liquidglass::GlassSDK`
+
+| Member | Description |
+| --- | --- |
+| `static DeviceSupport queryDeviceSupport(VkPhysicalDevice)` | Same baseline checks as BlurSDK plus the plugin's limits. |
+| `Status initialize(const Config&, const VulkanContext&)` | Creates sampler, pipeline, descriptors and the output image. |
+| `Status record(VkCommandBuffer, const VulkanInput&, const Panel&, uint32_t frameSlot = 0)` | Composites one panel. |
+| `VulkanOutput output() const` | RGBA8 output, `GENERAL`, like BlurSDK. |
+| `void reset()` | Destroys GPU objects. |
+| `const char* lastError() const` | Last error string. |
+| `uint32_t outputWidth() / outputHeight() const` | Output dimensions. |
+
+`Panel` exposes `x/y/width/height`, `cornerRadius`, `refractionHeight`,
+`refractionAmount`, `depth`, `dispersion`, `lod`, `tint`, `edgeHighlight`,
+`shadowRadius` and `shadowStrength`. Coordinates are **top-left** origin, in
+output pixels.
+
+## Lifetime and synchronization
+
+- One instance is not internally thread-safe. `initialize` on an initialized
+  instance returns `Status::Busy`; call `reset()` first.
+- The application owns the instance, device, queue, command buffers and fences.
+- `record` only records compute work. It does not submit, wait or read back.
+- Record one frame per command buffer. Descriptor sets are updated on the CPU
+  inside `record`; recording two different inputs into one command buffer would
+  make the earlier dispatch observe the later descriptors.
+- `frameSlot` is `0..2`. Do not touch a slot until the fence of its previous
+  submission has signalled.
+- If the input/output dimensions change, or the radius crosses a mip boundary
+  (e.g. 3.9 → 4.0 px), all previously submitted work using the old images must
+  have completed: the SDK recreates its images and descriptor pool.
+- Input and overlay images must already be in the layout you declare
+  (`SHADER_READ_ONLY_OPTIMAL` or `GENERAL`); the application is responsible for
+  making producer writes visible to compute reads.
+- `output()` is in `GENERAL`. Sampling it with a `GENERAL` descriptor is valid;
+  you may also transition it to `SHADER_READ_ONLY_OPTIMAL` for your render pass.
 
 ## Demo
 
-The `demo/` directory builds a headless Vulkan 1.1 program: it loads a PPM, uploads it, records the blur, copies the output back and writes a PPM. It works on real GPUs and on Mesa lavapipe.
+`demo/` is a headless Vulkan 1.1 program: it loads a PPM, uploads it, records
+the blur (and optionally the glass pass), copies the output back and writes a
+PPM. It runs on a real GPU and on Mesa lavapipe.
 
 ```bash
-# generate the test wallpaper (PIL)
+# 1. regenerate the test wallpaper (requires Pillow; assets are committed too)
 python3 demo/make_assets.py
 
-# run on the first Vulkan 1.1 device with the validation layer enabled
+# 2. blur only
 ./build-linux/demo/liquidblur_demo \
   --input demo/assets/wallpaper.ppm \
   --output demo/out/blur_r24.ppm \
   --radius 24 --levels 0 --sigma 1.0 --validation
 
-# multi-radius sweep + preview images
+# 3. blur + glass, then build the comparison sheets
 bash demo/run_demo.sh
+bash demo/run_glass_demo.sh
 ```
 
-Typical output:
+<p align="center"><img src="demo/preview_compare.png" width="760" alt="Blur sweep: original, radius 4, 24 and 40"></p>
 
-```text
-[loader] Vulkan 1.3.204
-[device 0] llvmpipe (LLVM 15.0.7, 256 bits) | Vulkan 1.3.255 | CPU | supported
-[choose] llvmpipe ... | queue family 0 | timestamps yes
-[blur] 1600x1000 -> 1600x1000 | 11 mip levels | radius 24.00 px | sigma 1.00
-[gpu] ~60 ms average over 1 frame(s)
-[validation] 0 error(s), 0 warning(s)
-```
+Preview images in this README are produced by `demo/run_demo.sh` and
+`demo/run_glass_demo.sh` and committed alongside the demo.
 
-See `demo/preview_compare.png` (blur sweep) and `demo/preview_glass_vk.png` (GPU glass output with an app-layer label) in this package.
-
-### Demo with Liquid Glass On Vulcan
-
-```bash
-./build-linux/demo/liquidblur_demo \
-  --input demo/assets/wallpaper.ppm \
-  --output demo/out/glass_r40.ppm \
-  --radius 40 --glass --validation
-```
-
-This runs BlurSDK, then GlassSDK, then readback. The panel flags are
-`--panel-x/--panel-y/--panel-w/--panel-h`, `--panel-radius`, `--refraction`,
-`--refraction-amount`, `--dispersion`, `--depth` and `--shadow`.
-`demo/make_glass_preview.py` adds the app-layer title to the GPU output.
-
-## Liquid Glass On Vulcan plugin
-
-`plugins/liquid_glass` is an optional Vulkan 1.1 compute compositor that ports
-the GLES `GL 液态玻璃` shader to Vulkan. It does not blur; it takes the
-BlurSDK output and draws the rounded glass panel (refraction, 7-tap chromatic
-dispersion, tint, rim highlight, optional drop shadow). The app draws text on
-top.
-
-```cpp
-#include <liquidglass/GlassSDK.h>
-using namespace liquidglass;
-
-GlassSDK glass;
-Config gcfg{width, height};
-glass.initialize(gcfg, liquidglass::VulkanContext{physicalDevice, device, computeQueue, queueFamily});
-glass.record(cmd, VulkanInput{blur.output().imageView, blur.output().layout, width, height},
-             Panel{380, 260, 840, 480}, frameSlot);
-VulkanOutput gout = glass.output(); // RGBA8, GENERAL
-```
-
-The plugin is built by default (`LIQUIDBLUR_BUILD_LIQUID_GLASS=ON`) and installed
-as `libliquidglass`; `prebuilt/arm64-v8a/libliquidglass.so` is the stripped
-Android arm64 build. See `plugins/liquid_glass/README.md` for the full API,
-coordinate conventions and synchronization contract.
-
-### Android APK
-
-`android/LiquidGlassOnVulcan` is a complete Vulkan 1.1 demo app for the plugin:
-`com.doubao.liquidglassvulkan`, label **Liquid Glass On Vulcan**, arm64-v8a,
-minSdk 29. It owns the surface/swapchain, runs BlurSDK + GlassSDK, then
-presents with a fullscreen graphics pass. Six sliders and three presets are
-in the Java overlay. See the project README for build and install steps.
-
-## Integration
-
-```cpp
-#include <liquidblur/BlurSDK.h>
-using namespace liquidblur;
-
-BlurSDK blur;
-Config cfg;
-cfg.maxMipLevels = 0;      // 0 = full chain
-cfg.blurRadiusPx = 24.0f;
-cfg.mipBlendSigma = 1.0f;  // sigma = radius / 2^level
-cfg.preserveAlpha = true;
-
-// Instance and device must have been created with apiVersion >= VK_API_VERSION_1_1.
-VulkanContext ctx{physicalDevice, device, computeQueue, computeQueueFamilyIndex};
-Status s = blur.initialize(cfg, ctx);
-if (s != Status::Ok) { /* blur.lastError() */ }
-
-// Every frame, on a command buffer allocated from the same compute family:
-VulkanInput in{};
-in.imageView = liveView;
-in.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-in.width = width;
-in.height = height;
-blur.record(cmd, in, frameSlot); // frameSlot 0..2
-
-VulkanOutput out = blur.output(); // sample out.imageView in out.layout (GENERAL)
-```
-
-## Lifetime, threading and synchronization
-
-- One SDK instance is not internally thread-safe. Calling `initialize` on an initialized instance returns `Status::Busy`; call `reset()` first.
-- The application owns `VkInstance`, `VkDevice`, the compute queue, command buffers, and submission fences. The SDK owns its image pyramid, output image, descriptor sets and pipelines.
-- `initialize` and `reset` must run while the device is not executing SDK work. `reset` destroys GPU objects; call it before `vkDestroyDevice`.
-- `record` records compute work only. It does not submit, wait, read back, or call `vkQueueWaitIdle`.
-- Call `record` outside a render pass, from a command buffer allocated on the compute queue family. It records compute dispatches and pipeline barriers.
-- Record one frame per command buffer. Descriptor sets are updated on the CPU during `record`; recording two different inputs into the same command buffer would make the earlier dispatch observe the later descriptor.
-- `frameSlot` is `0..2`. Do not update/reuse a slot until the fence of its previous submission has signalled. Descriptor sets are updated on the CPU inside `record`, so a slot in flight must not be touched.
-- If input or output dimensions change, or if the radius crosses a mip boundary (for example 3.9 -> 4.0 px, which changes the selected level), **all previously submitted work that used the old images must have completed** before calling `record` again: the SDK destroys and recreates its images and descriptor pool, and the old handles become invalid. Radius changes within the same level only change push constants.
-- Input and overlay images must already be in `SHADER_READ_ONLY_OPTIMAL` or `GENERAL` at the layout you declare. The application must make its producer writes visible to compute reads. The SDK records only the work inside its own pass.
-- `output()` reports the image in `VK_IMAGE_LAYOUT_GENERAL`. Sampling it with a `GENERAL` descriptor is valid. You may also transition it to `SHADER_READ_ONLY_OPTIMAL` for your render pass: the next `record` re-acquires all internal images from `UNDEFINED` and re-establishes `GENERAL`, so no manual transition back is needed. Just ensure all reads of the previous output have completed (same-queue ordering) before reusing the SDK instance.
-- The final barrier in `record` makes output writes available to later commands on the same queue. If you use another queue, add a queue-family ownership transfer and semaphore yourself.
-- There is one output image per SDK instance, shared by all frame slots. Sample or copy it before the next `record` overwrites it.
-- The SDK rewrites every pyramid level and every output pixel every frame; its `UNDEFINED` re-acquisition is therefore lossless.
-
-## Quality and cost
-
-The blur pass runs at a selected pyramid level, not at full resolution. For `blurRadiusPx = R`, the level is `L = max(0, floor(log2(R)) - 1)`; the in-level sigma is `R / 2^L * mipBlendSigma` (default `1.0`), and the kernel is a 17-tap separable Gaussian capped at 8 taps per direction. The smoothed level is reconstructed with 4-tap Catmull-Rom (four bilinear fetches, no full-resolution pass). This keeps cost low for large radii and avoids the mip-upscale blockiness of 0.2.0.
-
-`maxMipLevels` and `mipBlendSigma` are quality/performance controls. The full chain is built every frame; only the selected level and its two level-sized temporaries are blurred. Levels above the selected level are not sampled, so increasing `maxMipLevels` beyond that level cannot change the image; it only adds pyramid construction work. The dominant cost is the output-sized reconstruction plus pyramid construction, not the radius. Bench on the target device; 8-16 levels are cheap at 1600x1000, while 4K/8K inputs should be measured.
-
-Initialization, first allocation and resize are more expensive than steady-state frames. Reuse stable dimensions where possible. The sample timings above come from lavapipe (a CPU device) and are only a correctness/sanity check, not GPU performance.
-
-## Device validation details
-
-`BlurSDK::queryDeviceSupport` checks:
-
-- `apiVersion >= VK_API_VERSION_1_1`
-- `VK_FORMAT_R8G8B8A8_UNORM` optimal-tiling: storage image, sampled image, linear filter, transfer source
-- `maxPushConstantsSize >= 24`
-- 8×8 compute workgroups (`maxComputeWorkGroupInvocations >= 64`, sizes ≥ 8)
-- descriptor limits for 2 sampled + 1 storage image per stage/set
-- at least one queue family with `VK_QUEUE_COMPUTE_BIT`
-
-The SDK uses only Vulkan 1.1 core functionality; it does not require `VK_KHR_*` device extensions and uses no 1.2/1.3 commands.
-
-## Verification performed
-
-- Linux host build (GCC 11), Vulkan 1.3.204 loader, Mesa lavapipe: `0 error(s), 0 warning(s)` with `VK_LAYER_KHRONOS_validation`.
-- SPIR-V disassembly: `Version: 1.3` (Vulkan 1.1 target); `spirv-val --target-env vulkan1.1` passes for all three shaders.
-- Android arm64-v8a cross-build with NDK 26.3, `ANDROID_PLATFORM=android-29`: links only `libvulkan.so`, `libm.so`, `libdl.so`, `libc.so`.
-
-## Layout
+## Repository layout
 
 ```
-include/liquidblur/BlurSDK.h   public Vulkan-only API
-src/BlurSDK.cpp                implementation (pipeline, images, barriers)
-shaders/*.comp                 Vulkan 1.1 compute shaders
-cmake/bin2header.py            SPIR-V -> C header
-demo/                          headless demo, assets and previews
-examples/vulkan_example.cpp    integration snippet
-prebuilt/                      stripped Android arm64 and Linux binaries (delivery only)
+include/liquidblur/BlurSDK.h        public blur API
+src/BlurSDK.cpp                     implementation
+shaders/*.comp                      Vulkan 1.1 compute shaders
+plugins/liquid_glass/               optional glass compositor
+demo/                               headless demo, assets, previews
+prebuilt/                           arm64-v8a and linux-x86_64 binaries
+examples/vulkan_example.cpp         minimal integration snippet
+tools/present_test.cpp              presentation-pass validation
+android/LiquidGlassOnVulcan/        Android demo application
+BUILD.md                            build notes and panel parameter cheat sheet
 ```
+
+## Compatibility and limitations
+
+- Vulkan 1.1 core only — no `VK_KHR_*` device extensions, no 1.2/1.3 commands.
+- Output is `VK_FORMAT_R8G8B8A8_UNORM`. Other formats are not supported yet.
+- The glass plugin composites **one panel per `record()` call**. Multiple panels
+  need ping-pong outputs or multiple instances.
+- The demo and SDK are verified against Mesa lavapipe with the Khronos validation
+  layer (`0 error(s), 0 warning(s)`); Android runtime behaviour depends on the
+  vendor driver and should be tested on device.
+- 0.x: the API may still change before 1.0.
+
+## License
+
+[MIT](LICENSE) © 2026 3857591434-dotcom
