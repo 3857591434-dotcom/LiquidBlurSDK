@@ -49,9 +49,9 @@ The build statically links `libliquidblur.a` and `libliquidglass.a` into
 not for store distribution.
 
 The demo falls back to a procedural gradient background when
-`app/src/main/assets/wallpaper.ppm` is absent. To use the reference wallpaper,
-run `python3 demo/make_assets.py` at the repository root and copy
-`demo/assets/wallpaper.ppm` into `app/src/main/assets/`. (The committed $\n$assets/wallpaper.ppm$\n$ already does this.)
+`app/src/main/assets/wallpaper.ppm` is absent. The committed
+`app/src/main/assets/wallpaper.ppm` is the reference wallpaper; to regenerate it,
+run `python3 demo/make_assets.py` at the repository root and copy the result in.
 
 ## Install
 
