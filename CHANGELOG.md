@@ -4,6 +4,19 @@ All notable changes to LiquidBlurSDK are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] — 2026-12-20
+
+### Fixed
+
+- `GlassSDK::initialize()` no longer loses `lastError()` when setup fails after
+  assigning the device: `fail()` previously called `reset()` (which clears
+  `error_`) after `setError(...)`, leaving callers with an empty error string.
+- `GlassSDK::initialize()` now validates that `computeQueueFamilyIndex` exists
+  and exposes `VK_QUEUE_COMPUTE_BIT`, matching `BlurSDK`'s check.
+- `GlassSDK::record()` now rejects non-finite `Panel` parameters and input
+  layouts other than `SHADER_READ_ONLY_OPTIMAL` / `GENERAL` (the previous check
+  only rejected `UNDEFINED`, allowing validation errors on sampled inputs).
+
 ## [0.3.0] — 2026-12-05
 
 ### Added
