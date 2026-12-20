@@ -1,6 +1,9 @@
 # Prebuilt binaries
 
-These are convenience artifacts from the 0.3.0 build.
+These are convenience artifacts from the **0.3.2** source tree. The Android
+arm64-v8a libraries were rebuilt from the 0.3.2 source and include the 0.3.1
+`GlassSDK` fixes. The Linux x86-64 artifacts remain from the 0.3.0 host build;
+rebuild from source if you need the 0.3.2 changes for Linux.
 
 ## arm64-v8a/libliquidblur.so
 
@@ -35,9 +38,8 @@ the compute queue, command buffers and presentation.
 - `--glass` runs BlurSDK + GlassSDK; the rest of the panel flags are in the help.
 - Build from source if your glibc or CPU differs: see the top-level README.
 
-## android/LiquidGlassOnVulcan/app-release.apk
+## Frame acquisition on Android
 
-The demo APK lives in `android/LiquidGlassOnVulcan/app/build/outputs/apk/release/`;
-it is not copied into this directory by default (it would make the SDK zip
-larger). Use the top-level `dist/` package or the APK path in the Android
-project.
+Before wiring the SDK into an app, read
+[`docs/FRAME_ACQUISITION.md`](../docs/FRAME_ACQUISITION.md) (English) or
+[`docs/FRAME_ACQUISITION.zh-CN.md`](../docs/FRAME_ACQUISITION.zh-CN.md) (中文).

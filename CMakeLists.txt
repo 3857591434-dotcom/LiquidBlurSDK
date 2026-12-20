@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(LiquidBlurSDK VERSION 0.3.0 LANGUAGES CXX)
+project(LiquidBlurSDK VERSION 0.3.2 LANGUAGES CXX)
 
 option(LIQUIDBLUR_BUILD_SHARED "Build libliquidblur as a shared library" OFF)
 option(LIQUIDBLUR_BUILD_DEMO "Build the host Vulkan demo (ignored on Android)" ON)
@@ -62,18 +62,13 @@ else()
   target_compile_options(liquidblur PRIVATE -Wall -Wextra -Wpedantic
       -fvisibility=hidden -fvisibility-inlines-hidden)
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    # Vulkan's C structs are conventionally initialized with {VK_STRUCTURE_TYPE_...};
-    # the remaining members are value-initialized to zero by C++ aggregate init.
     target_compile_options(liquidblur PRIVATE -Wno-missing-field-initializers)
   endif()
 endif()
 if(ANDROID)
-  # Android 15+ devices may use 16 KB pages; NDK r26+ can emit 16 KB-aligned
-  # shared libraries while remaining compatible with 4 KB devices.
   target_link_options(liquidblur PRIVATE "-Wl,-z,max-page-size=16384")
 endif()
 if(LIQUIDBLUR_BUILD_SHARED AND NOT MSVC)
-  # Keep statically linked libc++ / runtime symbols out of the dynamic symbol table.
   target_link_options(liquidblur PRIVATE "-Wl,--exclude-libs,ALL")
 endif()
 target_link_libraries(liquidblur PUBLIC ${LIQUIDBLUR_VULKAN_LINK})
@@ -108,18 +103,14 @@ message(STATUS "LiquidBlurSDK: Vulkan 1.1-only backend (SPIR-V target vulkan1.1)
 
 include(GNUInstallDirs)
 
-# ---- Liquid Glass On Vulcan plugin -------------------------------------------
 if(LIQUIDBLUR_BUILD_LIQUID_GLASS)
   add_subdirectory(plugins/liquid_glass)
 endif()
 
-# ---- Host demo ---------------------------------------------------------------
 if(LIQUIDBLUR_BUILD_DEMO AND NOT ANDROID)
   add_subdirectory(demo)
 endif()
 
-# ---- Install ----------------------------------------------------------------
-include(GNUInstallDirs)
 install(TARGETS liquidblur
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
