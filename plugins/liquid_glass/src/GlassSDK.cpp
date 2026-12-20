@@ -124,6 +124,17 @@ public:
             setError("Output dimensions exceed maxImageDimension2D.");
             return Status::Unsupported;
         }
+        // A VkQueue cannot be introspected: verify that the supplied family index
+        // actually exists and exposes compute, mirroring BlurSDK's validation.
+        uint32_t familyCount = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(context.physicalDevice, &familyCount, nullptr);
+        std::vector<VkQueueFamilyProperties> families(familyCount);
+        vkGetPhysicalDeviceQueueFamilyProperties(context.physicalDevice, &familyCount, families.data());
+        if (context.computeQueueFamilyIndex >= familyCount ||
+            (families[context.computeQueueFamilyIndex].queueFlags & VK_QUEUE_COMPUTE_BIT) == 0) {
+            setError("computeQueueFamilyIndex does not refer to a queue family with VK_QUEUE_COMPUTE_BIT.");
+            return Status::InvalidArgument;
+        }
 
         physical_ = context.physicalDevice;
         device_ = context.device;
@@ -153,8 +164,9 @@ public:
             setError("record() requires a command buffer and a non-empty input image.");
             return Status::InvalidArgument;
         }
-        if (input.layout == VK_IMAGE_LAYOUT_UNDEFINED) {
-            setError("VulkanInput::layout must not be UNDEFINED.");
+        if (input.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
+            input.layout != VK_IMAGE_LAYOUT_GENERAL) {
+            setError("Input image must already be in SHADER_READ_ONLY_OPTIMAL or GENERAL layout.");
             return Status::InvalidArgument;
         }
         if (frameSlot >= kFrameSlots) {
@@ -163,6 +175,15 @@ public:
         }
         if (!(panel.width > 0.0f) || !(panel.height > 0.0f)) {
             setError("Panel::width and height must be positive.");
+            return Status::InvalidArgument;
+        }
+        if (!std::isfinite(panel.x) || !std::isfinite(panel.y) ||
+            !std::isfinite(panel.width) || !std::isfinite(panel.height) ||
+            !std::isfinite(panel.cornerRadius) || !std::isfinite(panel.refractionHeight) ||
+            !std::isfinite(panel.refractionAmount) || !std::isfinite(panel.dispersion) ||
+            !std::isfinite(panel.tint) || !std::isfinite(panel.edgeHighlight) ||
+            !std::isfinite(panel.shadowRadius) || !std::isfinite(panel.shadowStrength)) {
+            setError("Panel parameters must be finite numbers.");
             return Status::InvalidArgument;
         }
 
@@ -303,9 +324,11 @@ public:
     uint32_t outputHeight() const { return height_; }
 
 private:
-    Status fail(Status status, const char* message) {
-        setError(message);
+    Status fail(Status status, const std::string& message) {
+        // reset() clears error_; capture the failure message afterwards so
+        // lastError() remains useful for diagnosing initialization failures.
         reset();
+        setError(message);
         return status;
     }
 
