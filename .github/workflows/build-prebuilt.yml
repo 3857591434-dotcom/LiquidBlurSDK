@@ -1,0 +1,62 @@
+name: Build prebuilt binaries
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-prebuilt.yml'
+      - 'src/**'
+      - 'shaders/**'
+      - 'include/**'
+      - 'plugins/**'
+      - 'CMakeLists.txt'
+      - 'VERSION'
+
+permissions:
+  contents: write
+
+jobs:
+  prebuilt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Android NDK r26.3
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;26.3.11579264" "cmake;3.22.1" > /dev/null
+          ls "$ANDROID_HOME/ndk/26.3.11579264" > /dev/null
+      - name: Build Android arm64-v8a
+        run: |
+          NDK="$ANDROID_HOME/ndk/26.3.11579264"
+          cmake -S . -B build-ci-android -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLIQUIDBLUR_BUILD_SHARED=ON -DLIQUIDBLUR_BUILD_DEMO=OFF \
+            -DLIQUIDBLUR_BUILD_LIQUID_GLASS=ON \
+            -DLIQUIDBLUR_GLSLC="$NDK/shader-tools/linux-x86_64/glslc"
+          cmake --build build-ci-android
+          cp build-ci-android/libliquidblur.so prebuilt/arm64-v8a/
+          cp build-ci-android/plugins/liquid_glass/libliquidglass.so prebuilt/arm64-v8a/
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded \
+            prebuilt/arm64-v8a/libliquidblur.so prebuilt/arm64-v8a/libliquidglass.so
+      - name: Build Linux x86_64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan-dev
+          NDK="$ANDROID_HOME/ndk/26.3.11579264"
+          cmake -S . -B build-ci-linux -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLIQUIDBLUR_BUILD_SHARED=ON -DLIQUIDBLUR_BUILD_DEMO=ON \
+            -DLIQUIDBLUR_BUILD_LIQUID_GLASS=ON \
+            -DLIQUIDBLUR_GLSLC="$NDK/shader-tools/linux-x86_64/glslc"
+          cmake --build build-ci-linux
+          cp build-ci-linux/libliquidblur.so prebuilt/linux-x86_64/
+          cp build-ci-linux/plugins/liquid_glass/libliquidglass.so prebuilt/linux-x86_64/
+          cp build-ci-linux/demo/liquidblur_demo prebuilt/linux-x86_64/
+      - name: Commit rebuilt binaries
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add prebuilt/
+          git diff --cached --quiet || git commit -m "chore: rebuild prebuilt binaries for $(cat VERSION)"
+          git push
